@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "323939512499",
+    "project_id": "securis-smartlock",
+    "storage_bucket": "securis-smartlock.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:323939512499:android:be105f7f181dbe2452c0c6",
+        "android_client_info": {
+          "package_name": "com.example.xrda3_smart_life_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAX-7GzlqAoQdyW0EL9DQV0u6MhXpc5VMA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
