@@ -84,6 +84,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   bool _wheelSelectionInProgress = false;
   bool _navigatingToPairing = false;
 
+  // getHomeList yashasvi jhala ka? Network error aala tar he false rahte,
+  // ani ashya veli NAVIN home banvaycha nahi.
+  bool _homeListLoaded = false;
+
   static const _wheelSweep = math.pi / 2;
 
   static const _wheelBaseCenterAngles = [
@@ -106,24 +110,26 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _glowAnimation = Tween<double>(begin: 0, end: 1).animate(_glowController);
 
     _wheelSnapController =
-        AnimationController(
-          vsync: this,
-          duration: const Duration(milliseconds: 450),
-        )..addListener(() {
-          if (_wheelSnapAnimation != null) {
-            setState(() {
-              _wheelRotation = _wheelSnapAnimation!.value;
-            });
-          }
+    AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 450),
+    )..addListener(() {
+      if (_wheelSnapAnimation != null) {
+        setState(() {
+          _wheelRotation = _wheelSnapAnimation!.value;
         });
+      }
+    });
   }
 
   Future<void> _loadData() async {
+    if (!mounted) return;
     setState(() => _loading = true);
 
     try {
       final user = await TuyaFlutterHaSdk.getCurrentUser();
       final homes = await TuyaFlutterHaSdk.getHomeList();
+      _homeListLoaded = true;
 
       int? homeId;
       List<Map<String, dynamic>> devices = [];
@@ -136,6 +142,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         }
       }
 
+      if (!mounted) return;
+
       setState(() {
         _userInfo = user;
         _homeId = homeId;
@@ -145,6 +153,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     } catch (e) {
       debugPrint('Load error: $e');
 
+      if (!mounted) return;
       setState(() => _loading = false);
     }
   }
@@ -299,6 +308,25 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
     int? homeId = _homeId;
 
+    // Home list network error mule aali nasel tar aadhi parat try kar.
+    // Asa na kelyas pratyek network error la NAVIN home banta,
+    // ani device dusrya home madhe pair hoto (My Devices madhe disat nahi).
+    if (homeId == null && !_homeListLoaded) {
+      try {
+        final homes = await TuyaFlutterHaSdk.getHomeList();
+        _homeListLoaded = true;
+        if (homes.isNotEmpty) {
+          homeId = homes.first['homeId'] as int? ?? homes.first['id'] as int?;
+          if (mounted) setState(() => _homeId = homeId);
+        }
+      } catch (e) {
+        debugPrint('getHomeList retry failed: $e');
+        _showSnackBar('Network error. Please check internet and try again.');
+        _navigatingToPairing = false;
+        return;
+      }
+    }
+
     if (homeId == null) {
       try {
         _showSnackBar('Setting up your home…');
@@ -336,7 +364,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
     _navigatingToPairing = false;
 
-    _loadData();
+    if (!mounted) return;
+
+    // Pairing screen band jhalyavar wheel screen pan band kar
+    // ani thet home page (My Devices list) var parat ja.
+    // HomeScreenPage madhe _addDevice() nantar _loadRealDevices()
+    // chalto, tyamule navin device list madhe lagech disel.
+    Navigator.pop(context, true);
   }
 
   // ============================================================
@@ -442,11 +476,11 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
     _wheelSnapAnimation = Tween<double>(begin: _wheelRotation, end: target)
         .animate(
-          CurvedAnimation(
-            parent: _wheelSnapController,
-            curve: Curves.easeOutBack,
-          ),
-        );
+      CurvedAnimation(
+        parent: _wheelSnapController,
+        curve: Curves.easeOutBack,
+      ),
+    );
 
     _wheelSnapController.forward(from: 0);
 
@@ -597,7 +631,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             padding: const EdgeInsets.symmetric(horizontal: 44),
             child: Text(
               "Rotate the wheel to choose\n"
-              "the type of device you want to add",
+                  "the type of device you want to add",
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Colors.grey.shade600,
@@ -703,7 +737,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
           Text(
             "Rotate the wheel\n"
-            "and release to select",
+                "and release to select",
             textAlign: TextAlign.center,
             style: TextStyle(
               color: Colors.grey.shade500,
@@ -751,7 +785,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   Expanded(
                     child: Text(
                       "You can always add more "
-                      "devices later from here.",
+                          "devices later from here.",
                       style: TextStyle(
                         color: Colors.grey.shade700,
                         fontSize: 12.5,

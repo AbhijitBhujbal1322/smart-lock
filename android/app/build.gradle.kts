@@ -1,12 +1,10 @@
-import com.android.build.api.dsl.ApplicationExtension
-
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android Gradle plugin.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-extensions.configure<ApplicationExtension> {
+android {
     namespace = "com.example.xrda3_smart_life_app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion

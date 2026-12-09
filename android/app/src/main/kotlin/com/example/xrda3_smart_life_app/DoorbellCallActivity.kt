@@ -77,6 +77,9 @@ class DoorbellCallActivity : AppCompatActivity() {
     private var isMuted = false
     private var isRecording = false
     private var recordFilePath: String? = null
+    private var lockBusy = false          // ekach veli ekach lock/unlock command
+    private var pendingTalk = false       // mic permission milalyavar talk chalu karaycha
+    private var talkRetried = false
 
     // Timer
     private val handler = Handler(Looper.getMainLooper())
@@ -115,7 +118,35 @@ class DoorbellCallActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
         }
         initViews()
+        initLockStateFromDp()
         initP2P()
+    }
+
+    /** DP 47 (lock_motor_state): true = unlocked, false = locked. Button tyapramane. */
+    private fun initLockStateFromDp() {
+        try {
+            val v = ThingHomeSdk.getDataInstance().getDeviceBean(devId)?.dps?.get("47")
+            if (v != null) {
+                isLocked = !(v == true || v.toString() == "true")
+                Log.i(TAG, "Initial DP 47 = $v -> isLocked=$isLocked")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "initLockStateFromDp: ${e.message}")
+        }
+        updateLockButton()
+    }
+
+    private fun updateLockButton() {
+        if (!::tvUnlockLabel.isInitialized) return
+        if (isLocked) {
+            tvUnlockLabel.text = "Unlock"
+            tvUnlockLabel.setTextColor(0xFF4CAF50.toInt())
+            btnUnlock.setColorFilter(0xFF4CAF50.toInt())
+        } else {
+            tvUnlockLabel.text = "Lock"
+            tvUnlockLabel.setTextColor(0xFFFF5252.toInt())
+            btnUnlock.setColorFilter(0xFFFF5252.toInt())
+        }
     }
 
     private fun initViews() {
@@ -322,6 +353,14 @@ class DoorbellCallActivity : AppCompatActivity() {
     }
 
     private fun startTalk() {
+        // Mic permission nasel tar talk fail hoto -> aadhi permission
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "Talk: RECORD_AUDIO permission not granted, requesting...")
+            pendingTalk = true
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+            return
+        }
         cameraP2P?.startAudioTalk(object : OperationDelegateCallBack {
             override fun onSuccess(sessionId: Int, requestId: Int, data: String?) {
                 Log.i(TAG, "Talk started")
@@ -333,8 +372,32 @@ class DoorbellCallActivity : AppCompatActivity() {
                 Log.e(TAG, "Talk start failed: $errCode")
                 isTalking = false
                 runOnUiThread { tvTalkLabel.text = "Talk" }
+                // Preview/audio tayar vhayla vel lagto -> ekda 1.5s nantar parat prayatna
+                if (!talkRetried && isConnected) {
+                    talkRetried = true
+                    handler.postDelayed({ if (isConnected && !isTalking) startTalk() }, 1500)
+                }
             }
         })
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101) {
+            val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED
+            Log.i(TAG, "RECORD_AUDIO granted=$granted")
+            if (granted && pendingTalk && isConnected) {
+                pendingTalk = false
+                startTalk()
+            } else if (!granted) {
+                Toast.makeText(this, "Microphone permission needed to talk", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun stopTalk() {
@@ -555,79 +618,80 @@ class DoorbellCallActivity : AppCompatActivity() {
         return lockManager.getBleLockV2(devId)
     }
 
-    private fun unlockDoor() {
-        Log.i(TAG, "Unlocking door: $devId")
-        Toast.makeText(this, "Unlocking...", Toast.LENGTH_SHORT).show()
+    /**
+     * Lock / unlock — video lock API (IVideoLockManager.remoteLock), MainActivity madhun.
+     * Video lock nasel kiva MainActivity nasel tar junya remoteSwitchLock var fallback.
+     */
+    private fun sendLockCommand(open: Boolean) {
+        if (lockBusy) {
+            Log.i(TAG, "Lock command already in progress, ignoring tap")
+            return
+        }
+        lockBusy = true
+        btnUnlock.isEnabled = false
+        val action = if (open) "Unlocking" else "Locking"
+        Log.i(TAG, "$action door: $devId")
+        Toast.makeText(this, "$action...", Toast.LENGTH_SHORT).show()
 
-        try {
-            getBleLockInstance().remoteSwitchLock(true, object : IResultCallback {
-                override fun onSuccess() {
-                    Log.i(TAG, "Door unlocked!")
-                    isLocked = false
-                    runOnUiThread {
-                        Toast.makeText(this@DoorbellCallActivity, "Door unlocked!", Toast.LENGTH_SHORT).show()
-                        tvUnlockLabel.text = "Lock"
-                        tvUnlockLabel.setTextColor(0xFFFF5252.toInt())
-                        btnUnlock.setColorFilter(0xFFFF5252.toInt())
+        val onDone: (Boolean, String?) -> Unit = { ok, info ->
+            runOnUiThread {
+                lockBusy = false
+                btnUnlock.isEnabled = true
+                if (ok) {
+                    isLocked = !open
+                    Log.i(TAG, if (open) "Door unlocked! ($info)" else "Door locked! ($info)")
+                    val msg = when {
+                        info == "video_sent" && open -> "Unlock command sent"
+                        info == "video_sent" -> "Lock command sent"
+                        open -> "Door unlocked!"
+                        else -> "Door locked!"
                     }
+                    Toast.makeText(this@DoorbellCallActivity, msg, Toast.LENGTH_SHORT).show()
+                    updateLockButton()
+                } else {
+                    Log.e(TAG, "${if (open) "Unlock" else "Lock"} failed: $info")
+                    Toast.makeText(
+                        this@DoorbellCallActivity,
+                        "${if (open) "Unlock" else "Lock"} failed",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
+            }
+        }
 
-                override fun onError(code: String?, error: String?) {
-                    Log.e(TAG, "Unlock failed: $code $error")
-                    runOnUiThread {
-                        Toast.makeText(this@DoorbellCallActivity, "Unlock failed: $error", Toast.LENGTH_SHORT).show()
-                    }
+        val main = MainActivity.current
+        if (main != null) {
+            main.videoLockCommand(devId, open) { ok, info ->
+                if (!ok && info?.startsWith("NOT_VIDEO_LOCK") == true) {
+                    // Video lock nahi -> juna API
+                    remoteSwitchFallback(open, onDone)
+                } else {
+                    onDone(ok, info)
                 }
-            })
-        } catch (e: Exception) {
-            Log.e(TAG, "Unlock exception: ${e.message}")
-            Toast.makeText(this, "Unlock error: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            remoteSwitchFallback(open, onDone)
         }
     }
 
-    private fun lockDoor() {
-        Log.i(TAG, "Locking door: $devId")
-        Toast.makeText(this, "Locking...", Toast.LENGTH_SHORT).show()
-
+    private fun remoteSwitchFallback(open: Boolean, onDone: (Boolean, String?) -> Unit) {
         try {
-            val bleLock = getBleLockInstance()
-            bleLock.bleManualLock(object : IResultCallback {
-                override fun onSuccess() {
-                    Log.i(TAG, "Door locked!")
-                    isLocked = true
-                    runOnUiThread {
-                        Toast.makeText(this@DoorbellCallActivity, "Door locked!", Toast.LENGTH_SHORT).show()
-                        tvUnlockLabel.text = "Unlock"
-                        tvUnlockLabel.setTextColor(0xFF4CAF50.toInt())
-                        btnUnlock.setColorFilter(0xFF4CAF50.toInt())
-                    }
-                }
-
-                override fun onError(code: String?, error: String?) {
-                    Log.e(TAG, "BLE lock failed: $code $error, trying remoteSwitchLock...")
-                    bleLock.remoteSwitchLock(false, object : IResultCallback {
-                        override fun onSuccess() {
-                            isLocked = true
-                            runOnUiThread {
-                                Toast.makeText(this@DoorbellCallActivity, "Door locked!", Toast.LENGTH_SHORT).show()
-                                tvUnlockLabel.text = "Unlock"
-                                tvUnlockLabel.setTextColor(0xFF4CAF50.toInt())
-                                btnUnlock.setColorFilter(0xFF4CAF50.toInt())
-                            }
-                        }
-                        override fun onError(code2: String?, error2: String?) {
-                            runOnUiThread {
-                                Toast.makeText(this@DoorbellCallActivity, "Lock failed", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    })
-                }
-            })
+            Log.i(TAG, "Fallback remoteSwitchLock($open)")
+            ThingOptimusSdk.init(this)
+            ThingOptimusSdk.getManager(IThingLockManager::class.java)
+                .getBleLockV2(devId)
+                .remoteSwitchLock(open, object : IResultCallback {
+                    override fun onSuccess() { onDone(true, "remote") }
+                    override fun onError(code: String?, error: String?) { onDone(false, "$code $error") }
+                })
         } catch (e: Exception) {
-            Log.e(TAG, "Lock exception: ${e.message}")
-            Toast.makeText(this, "Lock error: ${e.message}", Toast.LENGTH_SHORT).show()
+            onDone(false, e.message)
         }
     }
+
+    private fun unlockDoor() = sendLockCommand(true)
+
+    private fun lockDoor() = sendLockCommand(false)
 
     private fun cleanup() {
         handler.removeCallbacks(timerRunnable)
@@ -635,7 +699,7 @@ class DoorbellCallActivity : AppCompatActivity() {
         if (isRecording) {
             try {
                 cameraP2P?.stopRecordLocalMp4(null)
-            } catch (_: Exception) {}
+            } catch (e: Exception) {}
             isRecording = false
         }
         if (isTalking) {

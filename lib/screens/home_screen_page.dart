@@ -2,12 +2,10 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tuya_flutter_ha_sdk/tuya_flutter_ha_sdk.dart';
-import 'package:tuyawork/screens/add_device_wheel_screen.dart';
 import 'package:tuyawork/screens/service_repair_screen.dart';
 import '../services/auth_storage.dart';
 import 'customer_notifications_screen.dart';
 import 'home_screen.dart';
-import 'device_pairing_screen.dart';
 import 'device_control_screen.dart';
 import 'smart_lock_screen.dart';
 
@@ -41,35 +39,9 @@ class _HomeScreenPageState extends State<HomeScreenPage>
   // Logged-in username
   String _username = 'User';
 
-  List<_DeviceInfo> _devices = const [
-    _DeviceInfo(
-      title: "Main Door Lock",
-      subtitle: "Front Door",
-      icon: Icons.lock_outline,
-      accent: kIndigo,
-      statusLabel: "Locked",
-      statusIcon: Icons.lock,
-      statusColor: kIndigo,
-    ),
-    _DeviceInfo(
-      title: "Living Room Camera",
-      subtitle: "Living Room",
-      icon: Icons.videocam_outlined,
-      accent: kTeal,
-      statusLabel: "Live • Online",
-      statusIcon: Icons.circle,
-      statusColor: kGreen,
-    ),
-    _DeviceInfo(
-      title: "Door Sensor",
-      subtitle: "Main Door",
-      icon: Icons.sensor_door_outlined,
-      accent: kGreen,
-      statusLabel: "Closed",
-      statusIcon: Icons.lock_outline,
-      statusColor: Colors.grey,
-    ),
-  ];
+  // Suruvatila empty list — dummy devices nahit.
+  // Real devices fakt Tuya SDK madhun load hotil.
+  List<_DeviceInfo> _devices = [];
 
   int? _homeId;
   bool _loadingDevices = false;
@@ -113,33 +85,49 @@ class _HomeScreenPageState extends State<HomeScreenPage>
 
     setState(() => _loadingDevices = true);
 
+    List<_DeviceInfo> loaded = [];
+    bool failed = false;
+
     try {
       final homes = await TuyaFlutterHaSdk.getHomeList();
+      debugPrint('HomeScreenPage: homes = ${homes.length}');
 
-      if (homes.isNotEmpty) {
-        final homeId =
-            homes.first['homeId'] as int? ??
-                homes.first['id'] as int?;
+      // Ekapeksha jast home asu shaktat (network error mule HomeScreen ne
+      // navin home banavle asel). Mhanun SAGLYA homes madhle devices ghe.
+      final seen = <String>{};
+      int? firstHomeId;
+      int? homeWithDevices;
 
-        _homeId = homeId;
+      for (final h in homes) {
+        final homeId = h['homeId'] as int? ?? h['id'] as int?;
+        if (homeId == null) continue;
+        firstHomeId ??= homeId;
 
-        if (homeId != null) {
-          final raw = await TuyaFlutterHaSdk.getHomeDevices(
-            homeId: homeId,
-          );
+        final raw = await TuyaFlutterHaSdk.getHomeDevices(homeId: homeId);
+        debugPrint('HomeScreenPage: home $homeId -> ${raw.length} devices');
 
-          if (mounted) {
-            setState(() {
-              _devices = raw.map(_mapToDeviceInfo).toList();
-            });
+        if (raw.isNotEmpty) homeWithDevices ??= homeId;
+
+        for (final d in raw) {
+          final info = _mapToDeviceInfo(d);
+          if (info.devId.isEmpty || seen.add(info.devId)) {
+            loaded.add(info);
           }
         }
       }
+
+      // Lock screen sathi device asleli home prefer kar
+      _homeId = homeWithDevices ?? firstHomeId;
     } catch (e) {
+      failed = true;
       debugPrint('HomeScreenPage: load devices error: $e');
     } finally {
       if (mounted) {
-        setState(() => _loadingDevices = false);
+        setState(() {
+          // Network error aala tar juni list pusu nakos
+          if (!failed) _devices = loaded;
+          _loadingDevices = false;
+        });
       }
     }
   }
@@ -210,43 +198,25 @@ class _HomeScreenPageState extends State<HomeScreenPage>
   // ==========================================================
 
   Future<void> _addDevice() async {
-    int? homeId = _homeId;
-
-    if (homeId == null) {
-      try {
-        homeId = await TuyaFlutterHaSdk.createHome(
-          name: 'My Home',
-          longitude: 0.0,
-          latitude: 0.0,
-          geoName: '',
-          rooms: ['Default Room'],
-        );
-
-        if (mounted) {
-          setState(() {
-            _homeId = homeId;
-          });
-        }
-      } catch (e) {
-        debugPrint(
-          'HomeScreenPage: create home error: $e',
-        );
-        return;
-      }
-    }
-
-    if (!mounted) return;
-
+    // HomeScreen (home_screen.dart) madhe _buildDeviceWheelSection ahe:
+    // wheel var tap / rotate -> wheel firta -> DevicePairingScreen (scanning).
+    // Home nasel tar HomeScreen swata createHome karte, tyamule ithe garaj nahi.
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => DevicePairingScreen(
-          homeId: homeId!,
-        ),
+        builder: (_) => const HomeScreen(),
       ),
     );
 
-    _loadRealDevices();
+    // Parat aalyavar navin paired device list madhe disel.
+    // Pairing nantar cloud la device update vhayla thoda vel lagto,
+    // mhanun list rikami aali tar 2s ani 5s nantar parat try kar.
+    await _loadRealDevices();
+    for (final wait in const [2, 5]) {
+      if (!mounted || _devices.isNotEmpty) break;
+      await Future.delayed(Duration(seconds: wait));
+      await _loadRealDevices();
+    }
   }
 
   // ==========================================================
@@ -704,6 +674,8 @@ class _HomeScreenPageState extends State<HomeScreenPage>
                       onDeviceTap:
                       _onDeviceCardTap,
                       devices: _devices,
+                      isLoading: _loadingDevices,
+                      onAddDevice: _addDevice,
                       onRemoveDevice: _removeDevice,
                     ),
                   ],
@@ -1251,6 +1223,8 @@ class _DevicesRow
   final ValueChanged<_DeviceInfo>
   onDeviceTap;
   final List<_DeviceInfo> devices;
+  final bool isLoading;
+  final VoidCallback onAddDevice;
   final ValueChanged<_DeviceInfo> onRemoveDevice;
 
   const _DevicesRow({
@@ -1259,6 +1233,8 @@ class _DevicesRow
     required this.onSegmentTap,
     required this.onDeviceTap,
     required this.devices,
+    required this.isLoading,
+    required this.onAddDevice,
     required this.onRemoveDevice,
   });
 
@@ -1297,27 +1273,134 @@ class _DevicesRow
         const SizedBox(width: 6),
 
         Expanded(
-          child: Column(
-            mainAxisSize:
-            MainAxisSize.min,
-            children: [
-              for (final d in devices) ...[
-                _DeviceCard(
-                  info: d,
-                  onTap: () =>
-                      onDeviceTap(d),
-                  onRemove: () => onRemoveDevice(d),
-                ),
-
-                if (d != devices.last)
-                  const SizedBox(
-                    height: 10,
-                  ),
-              ],
-            ],
-          ),
+          child: _buildDeviceList(),
         ),
       ],
+    );
+  }
+}
+
+extension on _DevicesRow {
+  Widget _buildDeviceList() {
+    // Pahilya load la devices nastana loader
+    if (isLoading && devices.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.only(top: 40),
+        child: Center(
+          child: SizedBox(
+            width: 26,
+            height: 26,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.5,
+              color: kIndigo,
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Ekhi device pair/connected nahi
+    if (devices.isEmpty) {
+      return _EmptyDevicesCard(onAddDevice: onAddDevice);
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < devices.length; i++) ...[
+          _DeviceCard(
+            info: devices[i],
+            onTap: () => onDeviceTap(devices[i]),
+            onRemove: () => onRemoveDevice(devices[i]),
+          ),
+          if (i != devices.length - 1) const SizedBox(height: 10),
+        ],
+      ],
+    );
+  }
+}
+
+// ============================================================
+// EMPTY DEVICES CARD
+// ============================================================
+
+class _EmptyDevicesCard extends StatelessWidget {
+  final VoidCallback onAddDevice;
+
+  const _EmptyDevicesCard({required this.onAddDevice});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 22, 14, 18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 54,
+            height: 54,
+            decoration: BoxDecoration(
+              color: kIndigo.withOpacity(0.10),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.link_off_rounded,
+              color: kIndigo,
+              size: 26,
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'No devices paired',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Color(0xFF1B1D29),
+              fontSize: 13.5,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'No device is connected yet. Tap below to pair your first device.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Color(0xFF9AA0B4),
+              fontSize: 10.5,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: kIndigo,
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              onPressed: onAddDevice,
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text(
+                'Add Device',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

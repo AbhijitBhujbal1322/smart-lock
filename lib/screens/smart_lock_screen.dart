@@ -37,6 +37,7 @@ class _SmartLockScreenState extends State<SmartLockScreen>
   // Recent lock events (alarms, unlock events) from DP updates
   final List<_LockEvent> _recentEvents = [];
   StreamSubscription? _dpEventSub;
+  StreamSubscription? _nativeDpSub; // native watchDevice events
 
   // Unlock history from cloud
   List<Map<String, dynamic>> _unlockHistory = [];
@@ -103,86 +104,7 @@ class _SmartLockScreenState extends State<SmartLockScreen>
           final Map<String, dynamic> dpData =
           Map<String, dynamic>.from(jsonDecode(jsonStr));
 
-          if (!mounted) return;
-
-          // 🔒 Grace period logic
-          if (_unlockGraceUntil != null &&
-              DateTime.now().isBefore(_unlockGraceUntil!)) {
-            for (final dpKey in _lockStateDps) {
-              if (dpData.containsKey(dpKey)) {
-                final raw = dpData[dpKey];
-                final state = raw?.toString().toLowerCase().trim();
-
-                final isLocking = (raw == true) ||
-                    state == 'closed' ||
-                    state == 'true' ||
-                    state == '1';
-
-                if (isLocking && dpData.containsKey('9')) {
-                  dpData.remove(dpKey);
-                  debugPrint("Received Lock Event: $dpData");
-                }
-              }
-            }
-            if (dpData.isEmpty) return;
-          }
-
-          if (!mounted) return;
-
-          // 🔥 AUTO CLOSE POPUP
-          if (dpData.containsKey('9')) {
-            int countdown = int.tryParse(dpData['9'].toString()) ?? 0;
-
-            debugPrint("Countdown value: $countdown");
-
-            if (countdown == 0) {
-              if (mounted &&
-                  _isDialogOpen &&
-                  Navigator.of(context, rootNavigator: true).canPop()) {
-                Navigator.of(context, rootNavigator: true).pop();
-                _isDialogOpen = false;
-                debugPrint("Popup closed (timeout)");
-              }
-            }
-          }
-
-          // 🔔 DOORBELL LOGIC
-          final raw = dpData['19'];
-          final isDoorbell = raw == true ||
-              raw?.toString().toLowerCase() == 'true' ||
-              raw?.toString() == '1';
-
-          if (isDoorbell) {
-            final now = DateTime.now();
-
-            if (_lastDoorbellTime != null &&
-                now.difference(_lastDoorbellTime!) <
-                    const Duration(seconds: 5)) {
-              debugPrint("⏱ Ignored duplicate doorbell event");
-              return;
-            }
-
-            _lastDoorbellTime = now;
-
-            debugPrint('🔔 Doorbell pressed');
-
-            if (!mounted) return;
-
-            _showSimpleDoorbellDialog();
-          }
-
-          // 📹 CAMERA LOGIC
-          if (dpData.containsKey('212') &&
-              dpData['212'] != null &&
-              dpData['212'].toString().isNotEmpty) {
-            debugPrint('📹 Lock camera event (DP 212)');
-            _launchDoorbellCall();
-          }
-
-          setState(() {
-            _dps.addAll(dpData);
-            _processLockEvents(dpData);
-          });
+          _onDpData(dpData);
         } catch (e) {
           debugPrint("Failed to parse DP update: $e");
         }
@@ -191,12 +113,128 @@ class _SmartLockScreenState extends State<SmartLockScreen>
       debugPrint("DP event stream error: $error");
     });
 
+    // Native kadun thet DP events (manual lock / unlock / alarm).
+    // Plugin cha event channel band jhala tari he chalu rahte.
+    const EventChannel nativeDpChannel =
+    EventChannel('xrda3_smart_lock/dp_events');
+
+    _nativeDpSub = nativeDpChannel.receiveBroadcastStream().listen((event) {
+      if (event is! Map) return;
+      if (event['devId']?.toString() != widget.devId) return;
+      debugPrint('NativeDp Event: $event');
+      try {
+        final dpData = Map<String, dynamic>.from(
+          jsonDecode(event['dps']?.toString() ?? '{}') as Map,
+        );
+        _onDpData(dpData);
+      } catch (e) {
+        debugPrint('Native DP parse error: $e');
+      }
+    }, onError: (error) {
+      debugPrint('Native DP stream error: $error');
+    });
+
     _initAndLoad();
+  }
+
+  /// DP update handle karto (plugin channel ani native channel donhi kadun).
+  void _onDpData(Map<String, dynamic> dpData) {
+    if (!mounted) return;
+
+    // 🔒 Grace period logic
+    if (_unlockGraceUntil != null &&
+        DateTime.now().isBefore(_unlockGraceUntil!)) {
+      for (final dpKey in _lockStateDps) {
+        if (dpData.containsKey(dpKey)) {
+          final raw = dpData[dpKey];
+          final state = raw?.toString().toLowerCase().trim();
+
+          // DP 47: false = locked
+          final isLocking = dpKey == '47'
+              ? (raw == false || state == 'false')
+              : ((raw == true) ||
+              state == 'closed' ||
+              state == 'true' ||
+              state == '1');
+
+          if (isLocking && dpData.containsKey('9')) {
+            dpData.remove(dpKey);
+            debugPrint("Received Lock Event: $dpData");
+          }
+        }
+      }
+      if (dpData.isEmpty) return;
+    }
+
+    if (!mounted) return;
+
+    // 🔥 AUTO CLOSE POPUP
+    if (dpData.containsKey('9')) {
+      int countdown = int.tryParse(dpData['9'].toString()) ?? 0;
+
+      debugPrint("Countdown value: $countdown");
+
+      if (countdown == 0) {
+        if (mounted &&
+            _isDialogOpen &&
+            Navigator.of(context, rootNavigator: true).canPop()) {
+          Navigator.of(context, rootNavigator: true).pop();
+          _isDialogOpen = false;
+          debugPrint("Popup closed (timeout)");
+        }
+      }
+    }
+
+    // 🔔 DOORBELL LOGIC
+    final raw = dpData['19'];
+    final isDoorbell = raw == true ||
+        raw?.toString().toLowerCase() == 'true' ||
+        raw?.toString() == '1';
+
+    if (isDoorbell) {
+      final now = DateTime.now();
+
+      if (_lastDoorbellTime != null &&
+          now.difference(_lastDoorbellTime!) <
+              const Duration(seconds: 5)) {
+        debugPrint("⏱ Ignored duplicate doorbell event");
+        return;
+      }
+
+      _lastDoorbellTime = now;
+
+      debugPrint('🔔 Doorbell pressed');
+
+      if (!mounted) return;
+
+      _showSimpleDoorbellDialog();
+    }
+
+    // 🔔 DP 53 = doorbell (ya lock chya schema pramane) -> video call
+    final bell53 = dpData['53'];
+    if (bell53 == true || bell53?.toString() == 'true') {
+      debugPrint('🔔 Doorbell (DP 53) pressed — launching video call');
+      _launchDoorbellCall();
+    }
+
+    // 📹 CAMERA LOGIC
+    if (dpData.containsKey('212') &&
+        dpData['212'] != null &&
+        dpData['212'].toString().isNotEmpty) {
+      debugPrint('📹 Lock camera event (DP 212)');
+      _launchDoorbellCall();
+    }
+
+    setState(() {
+      _dps.addAll(dpData);
+      _processLockEvents(dpData);
+    });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
+      if (!_isVideoLock) _connectBle();
       _checkBleStatus();
       _refreshStatus();
     }
@@ -212,9 +250,25 @@ class _SmartLockScreenState extends State<SmartLockScreen>
       if (widget.homeId != null) {
         await TuyaFlutterHaSdk.getHomeDevices(homeId: widget.homeId!);
       }
+      // Native SDK cache madhe DeviceBean nasel tar BLE / events / remote chalat nahit
+      await _ensureDeviceLoaded(force: true);
+      await _loadLockType();
       await TuyaFlutterHaSdk.initDevice(devId: widget.devId);
+      try {
+        await _lockExtras.invokeMethod('watchDevice', {'devId': widget.devId});
+        debugPrint('watchDevice registered');
+      } catch (e) {
+        debugPrint('watchDevice error: $e');
+      }
       await _refreshStatus();
       await _checkBleStatus();
+      // Video lock: events / commands cloud (MQTT) varun yetat, BLE nako.
+      // Standard (BLE) lock sathi BLE connect.
+      if (!_isVideoLock) _connectBle();
+
+      // MQTT (cloud) sthiti log kar — live events sathi he true asla pahije
+      Future.delayed(const Duration(seconds: 10), _logMqttStatus);
+      Future.delayed(const Duration(seconds: 30), _logMqttStatus);
       _loadUnlockHistory();
       _registerRemoteUnlockListener();
       _checkRemoteUnlockEnabled();
@@ -399,7 +453,7 @@ class _SmartLockScreenState extends State<SmartLockScreen>
         setState(() {
           _dps[dpKey] = dpKey == '47' ? false : 'opened';
         });
-        _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 30));
+        _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 5));
       }
     } catch (e) {
       _showSnackBar('Reply failed: $e');
@@ -464,6 +518,83 @@ class _SmartLockScreenState extends State<SmartLockScreen>
     }
   }
 
+  /// Native SDK madhe DeviceBean load kar (home detail ghete).
+  Future<bool> _ensureDeviceLoaded({bool force = false}) async {
+    try {
+      final ok = await _lockExtras.invokeMethod<bool>('ensureDeviceLoaded', {
+        'devId': widget.devId,
+        if (widget.homeId != null) 'homeId': widget.homeId,
+        // force = true: nehmi getHomeDetail -> SDK ya device che cloud (MQTT) events aikto
+        'force': force,
+      }).timeout(const Duration(seconds: 20));
+      debugPrint('ensureDeviceLoaded: $ok');
+      return ok == true;
+    } catch (e) {
+      debugPrint('ensureDeviceLoaded error: $e');
+      return false;
+    }
+  }
+
+  /// Lock screen ughdtach BLE connect karto, mhanje Lock button
+  /// dablyavar command lagech jate (Smart Life asach karto).
+  // Lock cha prakar: "video" / "standard" / "unknown"
+  String _lockType = 'unknown';
+  String _lockCategory = '';
+
+  Future<void> _loadLockType() async {
+    try {
+      final info = await _lockExtras.invokeMethod<Map>(
+        'getLockType',
+        {'devId': widget.devId},
+      );
+      if (info != null && mounted) {
+        setState(() {
+          _lockType = info['type']?.toString() ?? 'unknown';
+          _lockCategory = info['category']?.toString() ?? '';
+        });
+      }
+      debugPrint('Lock type: $_lockType (category: $_lockCategory)');
+    } catch (e) {
+      debugPrint('getLockType error: $e');
+    }
+  }
+
+  bool get _isVideoLock => _lockType == 'video';
+
+  Future<void> _logMqttStatus() async {
+    try {
+      final ok = await _lockExtras.invokeMethod<bool>('mqttStatus');
+      debugPrint('MQTT (cloud) connected = $ok');
+    } catch (e) {
+      debugPrint('mqttStatus error: $e');
+    }
+  }
+
+  bool _bleConnecting = false;
+  DateTime? _lastBleConnectAttempt;
+
+  Future<void> _connectBle() async {
+    if (_bleConnecting || _bleConnected) return;
+    // Loop tali: 10 second madhe ekdach prayatna
+    final now = DateTime.now();
+    if (_lastBleConnectAttempt != null &&
+        now.difference(_lastBleConnectAttempt!) < const Duration(seconds: 10)) {
+      return;
+    }
+    _lastBleConnectAttempt = now;
+    _bleConnecting = true;
+    try {
+      final ok = await _lockExtras
+          .invokeMethod<bool>('bleConnect', {'devId': widget.devId})
+          .timeout(const Duration(seconds: 35));
+      debugPrint('bleConnect result: $ok');
+    } catch (e) {
+      debugPrint('bleConnect error: $e');
+    }
+    _bleConnecting = false;
+    await _checkBleStatus();
+  }
+
   Future<void> _checkBleStatus() async {
     try {
       final connected = await _lockExtras.invokeMethod<bool>(
@@ -474,6 +605,10 @@ class _SmartLockScreenState extends State<SmartLockScreen>
       // Only rebuild if the value actually changed — prevents flicker
       if (mounted && newVal != _bleConnected) {
         setState(() => _bleConnected = newVal);
+      }
+      // Standard lock: BLE tutla tar parat connect kar (video lock la nahi)
+      if (!newVal && !_bleConnecting && mounted && !_isVideoLock) {
+        _connectBle();
       }
     } catch (_) {}
   }
@@ -566,7 +701,8 @@ class _SmartLockScreenState extends State<SmartLockScreen>
     if (raw == null) return null;
 
     if (raw is bool) {
-      // DP 47: false = locked, true = unlocked (this lock's convention)
+      // Tuya doc: DP 47 lock_motor_state -> true = door open (unlocked),
+      // false = closed (locked)
       if (key == '47') return !raw;
       return raw;
     }
@@ -684,10 +820,13 @@ class _SmartLockScreenState extends State<SmartLockScreen>
         final state = raw.toString().toLowerCase().trim();
         if (state.isEmpty) continue;
 
-        final isLocked = (raw == true) ||
+        // DP 47: false = locked, true = unlocked
+        final isLocked = dp == '47'
+            ? (raw == false || state == 'false')
+            : ((raw == true) ||
             state == 'closed' ||
             state == 'true' ||
-            state == '1';
+            state == '1');
 
         final event = _LockEvent(
           time: now,
@@ -806,7 +945,7 @@ class _SmartLockScreenState extends State<SmartLockScreen>
 
       // Grace period: ignore auto-relock DP updates for 30 seconds
       // so the UI stays "unlocked" until the user manually taps Lock.
-      _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 30));
+      _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 5));
 
       _checkBleStatus();
     } catch (e) {
@@ -920,45 +1059,73 @@ class _SmartLockScreenState extends State<SmartLockScreen>
     setState(() => _actionLoading = true);
     debugPrint('=== LOCK ATTEMPT START ===');
 
-    // bleManualLock already tries BLE first, then falls back to
-    // remoteSwitchLock internally (native side) — no need to repeat here.
-    try {
-      debugPrint('Trying bleManualLock (native, with internal fallback)...');
-      await _lockExtras.invokeMethod('bleManualLock', {
-        'devId': widget.devId,
-      }).timeout(const Duration(seconds: 30));
-      debugPrint('bleManualLock SUCCESS!');
-      _showSnackBar('Door locked!');
-      setState(() => _dps['47'] = false); // DP47: false = locked
-      if (mounted) setState(() => _actionLoading = false);
-      return;
-    } catch (e) {
-      debugPrint('bleManualLock FAILED: $e');
+    final loaded = await _ensureDeviceLoaded();
+    if (!loaded) {
+      debugPrint('LOCK: DeviceBean still null — lock may not respond');
     }
 
-    debugPrint('=== LOCK NOT SUPPORTED REMOTELY ===');
-    if (mounted) {
-      setState(() => _actionLoading = false);
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          icon: const Icon(Icons.info_outline, size: 36, color: Colors.orange),
-          title: const Text('Remote Lock Not Supported'),
-          content: const Text(
-            'This lock does not support remote locking from the app '
-                '(security feature to prevent lockouts).\n\n'
-                'Your lock will auto-relock after a few seconds. '
-                'You can also lock it manually using the lock\'s keypad or handle.',
-          ),
-          actions: [
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('OK'),
-            ),
-          ],
-        ),
-      );
+    try {
+      // Native: 1) manual_lock DP  2) BLE manual lock  3) remoteSwitchLock
+      // Native madhe ekun ~30s timeout ahe, mhanun Dart la 35s.
+      final via = await _lockExtras
+          .invokeMethod<String>('smartLock', {'devId': widget.devId})
+          .timeout(const Duration(seconds: 50));
+
+      debugPrint('=== LOCK SUCCESS via $via ===');
+      _showSnackBar(via == 'already_locked'
+          ? 'Door is already locked'
+          : via == 'video_sent'
+          ? 'Lock command sent'
+          : 'Door locked');
+
+      // Optimistic state thevla nahi — lock kadun khara state refresh kar
+      Future.delayed(const Duration(seconds: 2), () {
+        if (mounted) _refreshStatus();
+      });
+      _checkBleStatus();
+    } on PlatformException catch (e) {
+      debugPrint('=== LOCK FAILED: ${e.code} ${e.message} ===');
+      _showLockFailedDialog(e.message);
+    } on TimeoutException {
+      debugPrint('=== LOCK FAILED: Dart timeout ===');
+      _showLockFailedDialog(null);
+    } catch (e) {
+      debugPrint('=== LOCK FAILED: $e ===');
+      _showLockFailedDialog(e.toString());
     }
+
+    if (mounted) setState(() => _actionLoading = false);
+  }
+
+  void _showLockFailedDialog(String? details) {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.lock_outline, size: 36, color: Colors.orange),
+        title: const Text('Could not lock'),
+        content: Text(
+          'The lock did not respond.\n\n'
+              '• Stay near the lock and touch the keypad to wake it\n'
+              '• Close the Smart Life app if it is open (only one app can connect over Bluetooth)\n'
+              '• Check that Bluetooth and Location are on'
+              '${details != null && details.isNotEmpty ? '\n\nDetails: $details' : ''}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _lockBLE();
+            },
+            child: const Text('Try again'),
+          ),
+        ],
+      ),
+    );
   }
 
   // ── WiFi Cloud Unlock ──
@@ -978,6 +1145,40 @@ class _SmartLockScreenState extends State<SmartLockScreen>
     }
     setState(() => _actionLoading = true);
 
+    // Strategy 0: Video/camera lock API (IVideoLockManager.remoteLock) —
+    // fakt video lock sathi (Smart Life hach API vaparto).
+    if (_isVideoLock) {
+      try {
+        final via = await _lockExtras.invokeMethod<String>('videoRemoteLock', {
+          'devId': widget.devId,
+          'open': true,
+        }).timeout(const Duration(seconds: 20));
+        debugPrint('videoRemoteLock(open) SUCCESS via $via');
+        _showSnackBar(via == 'video_sent' ? 'Unlock command sent' : 'Unlocked');
+        _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 5));
+        Future.delayed(const Duration(seconds: 1), () {
+          if (mounted) _refreshStatus();
+        });
+        if (mounted) setState(() => _actionLoading = false);
+        return;
+      } on PlatformException catch (e) {
+        if (e.code != 'NOT_VIDEO_LOCK') {
+          // Video lock var fallback (remoteSwitchLock / publishDp) KARU NAKO:
+          // te lock la don vela unlock karte.
+          debugPrint('videoRemoteLock(open) failed: ${e.code} ${e.message}');
+          _showSnackBar('Unlock failed: ${e.message}');
+          if (mounted) setState(() => _actionLoading = false);
+          return;
+        }
+        debugPrint('Not a video lock — using standard unlock flow');
+      } catch (e) {
+        debugPrint('videoRemoteLock(open) error: $e');
+        _showSnackBar('Unlock failed. Please try again.');
+        if (mounted) setState(() => _actionLoading = false);
+        return;
+      }
+    }
+
     // Strategy 1: remoteSwitchLock — the proper Tuya BLE Lock V2 API
     // for remote unlock via cloud/LAN (same as Smart Life app)
     try {
@@ -990,7 +1191,7 @@ class _SmartLockScreenState extends State<SmartLockScreen>
       setState(() {
         _dps[dpKey] = dpKey == '47' ? false : 'opened';
       });
-      _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 30));
+      _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 5));
       if (mounted) setState(() => _actionLoading = false);
       return;
     } catch (e) {
@@ -1009,7 +1210,7 @@ class _SmartLockScreenState extends State<SmartLockScreen>
       setState(() {
         _dps[dpKey] = dpKey == '47' ? false : 'opened';
       });
-      _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 30));
+      _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 5));
       if (mounted) setState(() => _actionLoading = false);
       return;
     } catch (e2) {
@@ -1027,7 +1228,7 @@ class _SmartLockScreenState extends State<SmartLockScreen>
       setState(() {
         _dps[dpKey] = dpKey == '47' ? false : 'opened';
       });
-      _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 30));
+      _unlockGraceUntil = DateTime.now().add(const Duration(seconds: 5));
     } catch (e3) {
       debugPrint('All unlock strategies failed: $e3');
       _showSnackBar('WiFi unlock failed. Check logcat for details.');
@@ -1515,6 +1716,7 @@ class _SmartLockScreenState extends State<SmartLockScreen>
     _refreshTimer?.cancel();
     _bleCheckTimer?.cancel();
     _dpEventSub?.cancel();
+    _nativeDpSub?.cancel();
     _remoteUnlockSub?.cancel();
     _countdownTimer?.cancel();
 
@@ -2861,6 +3063,15 @@ class _SmartLockScreenState extends State<SmartLockScreen>
                       ? "Closed"
                       : locked == false
                       ? "Open"
+                      : "Unknown",
+                ),
+
+                _infoRow(
+                  "Lock Type",
+                  _lockType == 'video'
+                      ? "Video lock${_lockCategory.isNotEmpty ? ' ($_lockCategory)' : ''}"
+                      : _lockType == 'standard'
+                      ? "Standard lock${_lockCategory.isNotEmpty ? ' ($_lockCategory)' : ''}"
                       : "Unknown",
                 ),
 
